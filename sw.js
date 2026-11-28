@@ -1,5 +1,5 @@
 // Offline support: app shell is precached; Google Fonts are cached on first use.
-const VERSION = "habit-chain-v1";
+const VERSION = "habit-chain-v2";
 const SHELL = [
   "./",
   "./index.html",

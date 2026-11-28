@@ -88,6 +88,17 @@ h1 { font-family: var(--display); font-weight: 700; font-size: clamp(26px, 6vw, 
 .cell.today { border-style: dashed; border-color: var(--c); }
 .cell.on.today { border-style: solid; }
 .cell:disabled { opacity: .35; cursor: default; }
+.cell.off:not(.on) { border-style: dotted; opacity: .5; }
+.sched { display: flex; flex-direction: column; gap: 8px; }
+.sched .lbl { font-size: 13px; color: var(--muted); }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 9px; background: transparent; font-size: 14px; }
+.chip:hover { background: var(--soft); }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.chip.day { min-width: 40px; padding: 0 6px; }
+.stepper { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.stepper b { min-width: 1.5em; text-align: center; font-variant-numeric: tabular-nums; }
+.actions .sched { flex-basis: 100%; }
 .actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 10px; background: var(--soft); border-radius: 10px; font-size: 14px; }
 .actions .txtbtn { border: 0; background: transparent; padding: 4px 8px; border-radius: 7px; font-weight: 500; }
 .actions .txtbtn:hover { background: var(--surface); }
@@ -183,6 +194,7 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
         <input type="text" id="hname" maxlength="60" placeholder="Например: 10 минут растяжки" autocomplete="off">
         <button class="primary" type="submit">Добавить</button>
       </div>
+      <div class="sched" id="sched"></div>
       <div class="swatches" id="swatches"><span class="lbl">Цвет</span></div>
       <div class="hint" id="hint"></div>
     </form>
@@ -190,7 +202,7 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
 
   <section class="panel">
     <h2>Последние 18 недель</h2>
-    <p class="sub" id="heatsub">Доля выполненных привычек за каждый день.</p>
+    <p class="sub" id="heatsub">Доля выполненных из запланированных на день.</p>
     <div class="heatwrap"><div class="heat" id="heat"></div></div>
     <div class="legend">Меньше <span class="heat-l" id="legend"></span> Больше</div>
   </section>
@@ -253,26 +265,89 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
     return Math.ceil(((t - y0) / 86400000 + 1) / 7);
   }
 
-  const state = { habits: [], weekOffset: 0, open: null, confirm: null, color: 0, mode: "loading" };
+  const state = { habits: [], weekOffset: 0, open: null, confirm: null, editing: null, draft: null, color: 0, newSched: { type: "daily" }, mode: "loading" };
+
+  // ---- schedule ----
+  // { type: "daily" } | { type: "days", days: [0..6, Monday = 0] } | { type: "weekly", times: 1..6 }
+  const dowIdx = (d) => (d.getDay() + 6) % 7;
+  function normSched(s) {
+    if (s && s.type === "days" && Array.isArray(s.days)) {
+      const days = [...new Set(s.days.map((x) => x | 0).filter((x) => x >= 0 && x <= 6))].sort();
+      if (days.length && days.length < 7) return { type: "days", days };
+    }
+    if (s && s.type === "weekly") {
+      const t = s.times | 0;
+      if (t >= 1 && t <= 6) return { type: "weekly", times: t };
+    }
+    return { type: "daily" };
+  }
+  const schedOf = (h) => normSched(h.schedule);
+  const onDay = (s, d) => s.type !== "days" || s.days.includes(dowIdx(d));
+  function schedLabel(s) {
+    if (s.type === "weekly") return s.times + " " + plural(s.times, "раз", "раза", "раз") + " в неделю";
+    if (s.type === "days") {
+      const k = s.days.join("");
+      if (k === "01234") return "по будням";
+      if (k === "56") return "по выходным";
+      return s.days.map((i) => DOW[i]).join(", ");
+    }
+    return "каждый день";
+  }
+  const isDone = (h, k) => !!(h.done && h.done[k]);
+  function weekCount(h, mon) {
+    let n = 0;
+    for (let i = 0; i < 7; i++) if (isDone(h, keyOf(addDays(mon, i)))) n++;
+    return n;
+  }
+  // Is the habit expected today? A weekly habit stops being due once its weekly goal is met.
+  function dueOn(h, d) {
+    const s = schedOf(h);
+    if (s.type === "weekly") return isDone(h, keyOf(d)) || weekCount(h, mondayOf(d)) < s.times;
+    return onDay(s, d) || isDone(h, keyOf(d));
+  }
   let store = null;
 
   // ---- stats ----
+  // Streaks count scheduled days in a row (days off neither break nor extend them),
+  // or, for "N times a week", weeks in a row that reached the goal.
+  // The current day or week never breaks a streak while it is still in progress.
   function streaks(h) {
-    const done = h.done || {};
+    const s = schedOf(h), done = h.done || {};
     const today = startOfDay(new Date());
-    let d = done[keyOf(today)] ? today : addDays(today, -1), cur = 0;
-    while (done[keyOf(d)]) { cur++; d = addDays(d, -1); }
     const keys = Object.keys(done).filter((k) => done[k]).sort();
-    let best = 0, run = 0, prev = null;
-    for (const k of keys) {
-      const t = new Date(k + "T00:00:00");
-      run = prev && Math.round((t - prev) / 86400000) === 1 ? run + 1 : 1;
-      best = Math.max(best, run); prev = t;
+    const first = keys.length ? startOfDay(new Date(keys[0] + "T00:00:00")) : today;
+    let cur = 0, best = 0, run = 0;
+    if (s.type === "weekly") {
+      const thisMon = mondayOf(today), met = (m) => weekCount(h, m) >= s.times;
+      for (let m = mondayOf(first); m <= thisMon; m = addDays(m, 7)) {
+        if (met(m)) { run++; best = Math.max(best, run); } else if (m < thisMon) run = 0;
+      }
+      let m = met(thisMon) ? thisMon : addDays(thisMon, -7);
+      while (m >= mondayOf(first) && met(m)) { cur++; m = addDays(m, -7); }
+    } else {
+      for (let d = first; d <= today; d = addDays(d, 1)) {
+        if (!onDay(s, d)) continue;
+        if (done[keyOf(d)]) { run++; best = Math.max(best, run); } else if (d < today) run = 0;
+      }
+      let d = today;
+      if (!done[keyOf(d)]) d = addDays(d, -1);
+      for (; d >= first; d = addDays(d, -1)) {
+        if (!onDay(s, d)) continue;
+        if (done[keyOf(d)]) cur++; else break;
+      }
     }
-    let last30 = 0;
-    for (let i = 0; i < 30; i++) if (done[keyOf(addDays(today, -i))]) last30++;
-    return { cur, best, last30 };
+    // completion over the last 30 days against what the schedule expected
+    let got = 0, planned = 0;
+    for (let i = 0; i < 30; i++) {
+      const d = addDays(today, -i);
+      if (done[keyOf(d)]) got++;
+      if (s.type !== "weekly" && onDay(s, d)) planned++;
+    }
+    if (s.type === "weekly") planned = Math.round(s.times * 30 / 7);
+    const rate = planned ? Math.min(100, Math.round(got / planned * 100)) : 0;
+    return { cur, best, got, planned, rate, weekly: s.type === "weekly", sched: s };
   }
+  const unit = (st, n) => st.weekly ? plural(n, "неделя", "недели", "недель") : plural(n, "день", "дня", "дней");
 
   // ---- render ----
   const CHECK = '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3L13 4.5"/></svg>';
@@ -281,15 +356,17 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
     $("dateline").textContent = WEEKDAYS[now.getDay()] + ", " + now.getDate() + " " + MONTHS_G[now.getMonth()];
 
     const hs = state.habits;
-    const doneToday = hs.filter((h) => h.done && h.done[tKey]).length;
-    const frac = hs.length ? doneToday / hs.length : 0;
+    const due = hs.filter((h) => dueOn(h, today));
+    const doneToday = due.filter((h) => isDone(h, tKey)).length;
+    const frac = due.length ? doneToday / due.length : hs.length ? 1 : 0;
     $("ringbar").setAttribute("stroke-dashoffset", String(169.65 * (1 - frac)));
-    $("ringtxt").textContent = hs.length ? Math.round(frac * 100) + "%" : "–";
+    $("ringtxt").textContent = due.length ? Math.round(frac * 100) + "%" : "–";
     const tt = $("todaytxt"); tt.textContent = "";
     if (state.mode === "loading") tt.append(el("b", { text: "Загружаю…" }), "отметки за сегодня");
     else if (!hs.length) tt.append(el("b", { text: "Нет привычек" }), "добавьте первую");
-    else if (doneToday === hs.length) tt.append(el("b", { text: "Всё выполнено" }), "цепочки продолжаются");
-    else tt.append(el("b", { text: doneToday + " из " + hs.length }), "выполнено сегодня");
+    else if (!due.length) tt.append(el("b", { text: "Сегодня свободно" }), "по расписанию ничего нет");
+    else if (doneToday === due.length) tt.append(el("b", { text: "Всё выполнено" }), "цепочки продолжаются");
+    else tt.append(el("b", { text: doneToday + " из " + due.length }), "выполнено сегодня");
 
     const mon = addDays(mondayOf(now), state.weekOffset * 7);
     const sun = addDays(mon, 6);
@@ -311,31 +388,42 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
       }
     }
     for (const h of hs) {
-      const st = streaks(h);
+      const st = streaks(h), s = st.sched;
       const c = "--c: var(--h" + ((h.color | 0) % COLORS) + ")";
+      const fire = st.cur ? "🔥 " + st.cur + " " + unit(st, st.cur) + " подряд" : "цепочка не начата";
+      const sub = s.type === "weekly" ? Math.min(weekCount(h, mon), 99) + " из " + s.times + " за неделю · " + fire
+        : s.type === "days" ? schedLabel(s) + " · " + fire : fire;
       grid.append(el("div", { class: "hname", style: c },
         el("span", { class: "dot" }),
         el("span", { class: "txt" }, el("span", { class: "n", text: h.name, title: h.name }),
-          el("span", { class: "s", text: st.cur ? "🔥 " + st.cur + " " + plural(st.cur, "день", "дня", "дней") + " подряд" : "цепочка не начата" })),
+          el("span", { class: "s", text: sub })),
         el("button", { class: "more", type: "button", "aria-label": "Действия: " + h.name, "aria-expanded": state.open === h.id ? "true" : "false",
-          onclick: () => { state.open = state.open === h.id ? null : h.id; state.confirm = null; render(); } }, "⋯")));
+          onclick: () => { state.open = state.open === h.id ? null : h.id; state.confirm = null; state.editing = null; render(); } }, "⋯")));
       for (let i = 0; i < 7; i++) {
         const d = addDays(mon, i), k = keyOf(d), on = !!(h.done && h.done[k]);
-        const b = el("button", { class: "cell" + (on ? " on" : "") + (k === tKey ? " today" : ""), type: "button", style: c,
-          "aria-pressed": on ? "true" : "false", "aria-label": h.name + ", " + DOW[i] + " " + d.getDate(),
+        const off = !onDay(s, d);
+        const b = el("button", { class: "cell" + (on ? " on" : "") + (k === tKey ? " today" : "") + (off ? " off" : ""), type: "button", style: c,
+          "aria-pressed": on ? "true" : "false", "aria-label": h.name + ", " + DOW[i] + " " + d.getDate() + (off ? ", выходной по расписанию" : ""),
           disabled: d > today, onclick: () => toggle(h, k) });
         b.innerHTML = CHECK;
         grid.append(b);
       }
       if (state.open === h.id) {
         const a = el("div", { class: "actions" },
-          el("span", { class: "stat", text: "Рекорд: " + st.best + " " + plural(st.best, "день", "дня", "дней") + " · за 30 дней: " + st.last30 + " из 30" }));
-        if (state.confirm === h.id) {
+          el("span", { class: "stat", text: "Рекорд: " + st.best + " " + unit(st, st.best) + " · за 30 дней: " + (st.weekly
+            ? st.got + " " + plural(st.got, "раз", "раза", "раз") + " при цели " + st.planned + " (" + st.rate + "%)"
+            : st.got + " из " + st.planned + " (" + st.rate + "%)") }));
+        if (state.editing === h.id) {
+          a.append(schedPicker(state.draft, (ns) => { state.draft = ns; render(); }),
+            el("button", { class: "txtbtn", type: "button", onclick: () => { store.update(h, { schedule: normSched(state.draft) }); state.editing = null; state.draft = null; } }, "Сохранить"),
+            el("button", { class: "txtbtn", type: "button", onclick: () => { state.editing = null; state.draft = null; render(); } }, "Отмена"));
+        } else if (state.confirm === h.id) {
           a.append(el("span", { text: "Удалить вместе с отметками?" }),
             el("button", { class: "txtbtn danger", type: "button", onclick: () => remove(h) }, "Удалить"),
             el("button", { class: "txtbtn", type: "button", onclick: () => { state.confirm = null; render(); } }, "Отмена"));
         } else {
-          a.append(el("button", { class: "txtbtn danger", type: "button", onclick: () => { state.confirm = h.id; render(); } }, "Удалить привычку"));
+          a.append(el("button", { class: "txtbtn", type: "button", onclick: () => { state.editing = h.id; state.draft = s; state.confirm = null; render(); } }, "Расписание: " + schedLabel(s)),
+            el("button", { class: "txtbtn danger", type: "button", onclick: () => { state.confirm = h.id; render(); } }, "Удалить привычку"));
         }
         grid.append(a);
       }
@@ -348,16 +436,53 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
     for (let i = 0; i < 18 * 7; i++) {
       const d = addDays(start, i), k = keyOf(d);
       if (d > today) { heat.append(el("i", { class: "fut" })); continue; }
-      const n = hs.filter((h) => h.done && h.done[k]).length;
-      const f = hs.length ? n / hs.length : 0;
-      if (hs.length && n === hs.length) perfect++;
+      // a day's share counts only habits that were planned for it (or done anyway)
+      const planned = hs.filter((h) => dueOn(h, d));
+      const n = planned.filter((h) => isDone(h, k)).length;
+      const f = planned.length ? n / planned.length : 0;
+      if (planned.length && n === planned.length) perfect++;
       const lv = f === 0 ? 0 : f < .34 ? 1 : f < .67 ? 2 : f < 1 ? 3 : 4;
-      heat.append(el("i", { class: lv ? "l" + lv : "", title: d.getDate() + " " + MONTHS_G[d.getMonth()] + ": " + n + " из " + hs.length }));
+      heat.append(el("i", { class: lv ? "l" + lv : "", title: d.getDate() + " " + MONTHS_G[d.getMonth()] + ": " + n + " из " + planned.length }));
     }
-    $("heatsub").textContent = "Доля выполненных привычек за каждый день. Идеальных дней: " + perfect + ".";
+    $("heatsub").textContent = "Доля выполненных из запланированных на день. Идеальных дней: " + perfect + ".";
+  }
+
+  function schedPicker(cur, onChange) {
+    const s = normSched(cur), box = el("div", { class: "sched" });
+    const opt = (label, type, make) => el("button", { class: "chip", type: "button", "aria-pressed": s.type === type ? "true" : "false",
+      onclick: () => { if (s.type !== type) onChange(make()); } }, label);
+    box.append(el("span", { class: "lbl", text: "Расписание" }), el("div", { class: "seg" },
+      opt("Каждый день", "daily", () => ({ type: "daily" })),
+      opt("По дням недели", "days", () => ({ type: "days", days: [0, 2, 4] })),
+      opt("N раз в неделю", "weekly", () => ({ type: "weekly", times: 3 }))));
+    if (s.type === "days") {
+      const row = el("div", { class: "seg", role: "group", "aria-label": "Дни недели" });
+      DOW.forEach((name, i) => {
+        const on = s.days.includes(i);
+        row.append(el("button", { class: "chip day", type: "button", "aria-pressed": on ? "true" : "false",
+          onclick: () => {
+            const days = on ? s.days.filter((x) => x !== i) : s.days.concat(i);
+            if (!days.length) return; // at least one day stays selected
+            onChange(days.length === 7 ? { type: "daily" } : { type: "days", days });
+          } }, name));
+      });
+      box.append(row);
+    } else if (s.type === "weekly") {
+      box.append(el("div", { class: "stepper" },
+        el("button", { class: "chip", type: "button", "aria-label": "Меньше", disabled: s.times <= 1, onclick: () => onChange({ type: "weekly", times: s.times - 1 }) }, "−"),
+        el("b", { text: String(s.times) }),
+        el("button", { class: "chip", type: "button", "aria-label": "Больше", disabled: s.times >= 6, onclick: () => onChange({ type: "weekly", times: s.times + 1 }) }, "+"),
+        el("span", { text: plural(s.times, "раз", "раза", "раз") + " в неделю, в любые дни" })));
+    }
+    return box;
+  }
+  function renderNewSched() {
+    const host = $("sched"); host.textContent = "";
+    host.append(schedPicker(state.newSched, (ns) => { state.newSched = ns; renderNewSched(); }));
   }
 
   function buildStatic() {
+    renderNewSched();
     const sw = $("swatches");
     for (let i = 0; i < COLORS; i++) {
       sw.append(el("button", { class: "sw", type: "button", style: "--c: var(--h" + i + ")", "aria-label": "Цвет " + (i + 1),
@@ -375,15 +500,16 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
       const inp = $("hname"), name = inp.value.trim();
       if (!name) { $("hint").textContent = "Введите название привычки."; inp.focus(); return; }
       if (!store) { $("hint").textContent = "Хранилище ещё подключается, попробуйте через пару секунд."; return; }
-      create(name, state.color); inp.value = ""; $("hint").textContent = "Добавлено: " + name;
+      create(name, state.color, 0, state.newSched); inp.value = "";
+      $("hint").textContent = "Добавлено: " + name + " (" + schedLabel(normSched(state.newSched)) + ")";
     });
     $("samples").onclick = () => { if (!store) return; SAMPLES.forEach(([n, c], i) => create(n, c, i)); };
   }
 
   // ---- actions ----
   const newId = () => "h" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  function create(name, color, i) {
-    store.create({ id: newId(), name: name.slice(0, 60), color, order: Date.now() + (i || 0), done: {} });
+  function create(name, color, i, schedule) {
+    store.create({ id: newId(), name: name.slice(0, 60), color, order: Date.now() + (i || 0), schedule: normSched(schedule), done: {} });
   }
   function toggle(h, k) {
     const val = !(h.done && h.done[k]);
@@ -408,6 +534,7 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
     return {
       create(h) { list.push(h); sync(); },
       toggle(h, k, v) { const x = list.find((y) => y.id === h.id); if (!x) return; x.done = Object.assign({}, x.done, { [k]: v }); sync(); },
+      update(h, patch) { const x = list.find((y) => y.id === h.id); if (!x) return; Object.assign(x, patch); sync(); },
       remove(h) { list = list.filter((y) => y.id !== h.id); sync(); },
       all() { return list.map((h) => Object.assign({}, h)); },
       replace(next) { list = next; sync(); },
@@ -424,14 +551,14 @@ h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0
       const done = {};
       if (h.done && typeof h.done === "object") for (const k in h.done) if (/^\d{4}-\d{2}-\d{2}$/.test(k) && h.done[k] === true) done[k] = true;
       out.push({ id: typeof h.id === "string" && h.id ? h.id : newId(), name: h.name.trim().slice(0, 60),
-        color: Math.abs(h.color | 0) % COLORS, order: Number(h.order) || Date.now(), done });
+        color: Math.abs(h.color | 0) % COLORS, order: Number(h.order) || Date.now(), schedule: normSched(h.schedule), done });
     }
     return out;
   }
   function wireBackup() {
     const hint = $("backuphint");
     $("export").onclick = () => {
-      const data = { app: "habit-chain", version: 1, exported: new Date().toISOString(), habits: store.all() };
+      const data = { app: "habit-chain", version: 2, exported: new Date().toISOString(), habits: store.all() };
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const name = "privychki-" + keyOf(new Date()) + ".json";
       const file = new File([blob], name, { type: "application/json" });
