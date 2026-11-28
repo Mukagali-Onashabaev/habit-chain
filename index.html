@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Цепочка привычек</title>
+<meta name="description" content="Трекер привычек: отметки по дням, серии подряд, тепловая карта.">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#F2F5F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0E1318" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Привычки">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Golos+Text:wght@400;500;600&display=swap">
+<style>
+/* Layout: one narrow column — today header, week grid of habits × days, add form, 18-week heatmap. */
+:root {
+  --bg: #F2F5F7; --surface: #FFFFFF; --ink: #15202B; --muted: #5B6977; --line: #DCE3E9;
+  --accent: #2F57E0; --accent-ink: #FFFFFF; --soft: #E6ECFB; --danger: #C2352B;
+  --h0: #2F57E0; --h1: #1F9D63; --h2: #D68A00; --h3: #D64570; --h4: #7B4FD8; --h5: #0F8FA3;
+  --display: "Unbounded", "Arial Black", system-ui, sans-serif;
+  --body: "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0E1318; --surface: #161D25; --ink: #E7ECF1; --muted: #8C9AA8; --line: #27323D;
+  --accent: #7D9BFF; --accent-ink: #0E1318; --soft: #1D2740; --danger: #FF7A70;
+  --h0: #7D9BFF; --h1: #4CCB8E; --h2: #F2B53D; --h3: #F27A9E; --h4: #A98BFF; --h5: #3FC4D6;
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0E1318; --surface: #161D25; --ink: #E7ECF1; --muted: #8C9AA8; --line: #27323D;
+  --accent: #7D9BFF; --accent-ink: #0E1318; --soft: #1D2740; --danger: #FF7A70;
+  --h0: #7D9BFF; --h1: #4CCB8E; --h2: #F2B53D; --h3: #F27A9E; --h4: #A98BFF; --h5: #3FC4D6;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 15px; line-height: 1.45; -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
+.wrap { max-width: 720px; margin: 0 auto;
+  padding-top: calc(env(safe-area-inset-top, 0px) + 20px); padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 40px);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 28px; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.eyebrow { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+h1 { font-family: var(--display); font-weight: 700; font-size: clamp(26px, 6vw, 36px); line-height: 1.1; margin: 4px 0 0; text-wrap: balance; }
+.today { display: flex; align-items: center; gap: 12px; }
+.ring { width: 64px; height: 64px; flex: none; }
+.ring circle { fill: none; stroke-width: 7; }
+.ring .track { stroke: var(--line); }
+.ring .bar { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset .4s ease; transform: rotate(-90deg); transform-origin: 50% 50%; }
+.ring text { fill: var(--ink); font-family: var(--display); font-size: 12.5px; font-weight: 700; }
+.today-text { font-size: 14px; color: var(--muted); }
+.today-text b { display: block; color: var(--ink); font-size: 16px; font-weight: 600; }
+
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.weekbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.weekbar .label { font-weight: 600; }
+.weekbar .label span { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
+.navbtns { display: flex; gap: 6px; }
+.iconbtn { border: 1px solid var(--line); background: transparent; border-radius: 9px; height: 34px; min-width: 34px; padding: 0 10px; font-size: 14px; }
+.iconbtn:hover:not(:disabled) { background: var(--soft); }
+.iconbtn:disabled { opacity: .4; cursor: default; }
+
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) repeat(7, 2.4rem); column-gap: 6px; row-gap: 8px; align-items: center; }
+.dayhead { text-align: center; font-size: 12px; color: var(--muted); line-height: 1.2; }
+.dayhead b { display: block; font-size: 14px; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.dayhead.is-today b { color: var(--accent); }
+.hname { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.hname .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--c); }
+.hname .txt { min-width: 0; }
+.hname .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.hname .s { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hname .more { margin-left: auto; border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 7px; flex: none; font-size: 18px; line-height: 1; }
+.hname .more:hover { background: var(--soft); color: var(--ink); }
+.cell { width: 2.4rem; height: 2.4rem; border-radius: 10px; border: 1.5px solid var(--line); background: transparent; display: grid; place-items: center; transition: background .15s, border-color .15s, transform .1s; }
+.cell:hover:not(:disabled) { border-color: var(--c); }
+.cell:active:not(:disabled) { transform: scale(.92); }
+.cell.on { background: var(--c); border-color: var(--c); }
+.cell.on svg { opacity: 1; }
+.cell svg { width: 16px; height: 16px; opacity: 0; stroke: var(--surface); stroke-width: 3; fill: none; }
+.cell.today { border-style: dashed; border-color: var(--c); }
+.cell.on.today { border-style: solid; }
+.cell:disabled { opacity: .35; cursor: default; }
+.actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 10px; background: var(--soft); border-radius: 10px; font-size: 14px; }
+.actions .txtbtn { border: 0; background: transparent; padding: 4px 8px; border-radius: 7px; font-weight: 500; }
+.actions .txtbtn:hover { background: var(--surface); }
+.actions .danger { color: var(--danger); }
+.actions .stat { color: var(--muted); margin-right: auto; }
+
+.empty { text-align: center; padding: 20px 8px; color: var(--muted); display: flex; flex-direction: column; gap: 12px; align-items: center; }
+.empty b { color: var(--ink); font-size: 16px; }
+
+form.add { display: flex; flex-direction: column; gap: 12px; }
+form.add .row { display: flex; gap: 8px; flex-wrap: wrap; }
+form.add input[type=text] { flex: 1 1 200px; min-width: 0; height: 42px; border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 0 12px; }
+.primary { height: 42px; padding: 0 18px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.primary:hover { filter: brightness(1.07); }
+.ghost { height: 38px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: transparent; font-weight: 500; }
+.ghost:hover { background: var(--soft); }
+.swatches { display: flex; gap: 8px; align-items: center; }
+.swatches .lbl { font-size: 13px; color: var(--muted); margin-right: 4px; }
+.sw { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; background: var(--c); padding: 0; box-shadow: inset 0 0 0 2px var(--surface); }
+.sw[aria-pressed="true"] { border-color: var(--c); }
+.hint { font-size: 13px; color: var(--muted); min-height: 1em; }
+
+h2 { font-family: var(--display); font-size: 16px; font-weight: 500; margin: 0 0 4px; }
+.sub { font-size: 13px; color: var(--muted); margin: 0 0 14px; }
+.heatwrap { overflow-x: auto; }
+.heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 14px); gap: 3px; width: max-content; }
+.heat i { width: 14px; height: 14px; border-radius: 3px; background: var(--line); display: block; }
+.heat i.l1 { background: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.heat i.l2 { background: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.heat i.l3 { background: color-mix(in srgb, var(--accent) 80%, var(--line)); }
+.heat i.l4 { background: var(--accent); }
+.heat i.fut { background: transparent; }
+.legend { display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.legend .heat-l { display: flex; gap: 3px; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; display: block; }
+
+.status { font-size: 12px; color: var(--muted); text-align: center; }
+.backup .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.filebtn { position: relative; overflow: hidden; display: inline-flex; align-items: center; cursor: pointer; }
+.filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.install { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: var(--soft); border-color: transparent; }
+.install p { margin: 0; font-size: 14px; }
+[hidden] { display: none !important; }
+@media (max-width: 560px) {
+  .grid { grid-template-columns: repeat(7, minmax(0, 1fr)); column-gap: 5px; row-gap: 6px; }
+  .grid > .corner { display: none; }
+  .hname { grid-column: 1 / -1; margin-top: 6px; }
+  .hname .txt { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .cell { width: 100%; height: auto; aspect-ratio: 1; max-width: 100%; border-radius: 9px; }
+  .panel { padding: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow" id="dateline">Сегодня</div>
+      <h1>Цепочка привычек</h1>
+    </div>
+    <div class="today">
+      <svg class="ring" viewBox="0 0 64 64" aria-hidden="true">
+        <circle class="track" cx="32" cy="32" r="27"></circle>
+        <circle class="bar" id="ringbar" cx="32" cy="32" r="27" stroke-dasharray="169.65" stroke-dashoffset="169.65"></circle>
+        <text id="ringtxt" x="32" y="37" text-anchor="middle">0</text>
+      </svg>
+      <div class="today-text" id="todaytxt"><b>Загружаю…</b>отметки за сегодня</div>
+    </div>
+  </header>
+
+  <section class="panel" aria-label="Неделя">
+    <div class="weekbar">
+      <div class="label" id="weeklabel">Эта неделя</div>
+      <div class="navbtns">
+        <button class="iconbtn" id="prev" type="button" aria-label="Предыдущая неделя">←</button>
+        <button class="iconbtn" id="now" type="button">Сегодня</button>
+        <button class="iconbtn" id="next" type="button" aria-label="Следующая неделя">→</button>
+      </div>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="empty" id="empty" hidden>
+      <b>Пока нет привычек</b>
+      <span>Добавьте первую ниже или начните с примеров, их можно удалить.</span>
+      <button class="ghost" id="samples" type="button">Добавить 4 примера</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <form class="add" id="addform">
+      <h2>Новая привычка</h2>
+      <div class="row">
+        <input type="text" id="hname" maxlength="60" placeholder="Например: 10 минут растяжки" autocomplete="off">
+        <button class="primary" type="submit">Добавить</button>
+      </div>
+      <div class="swatches" id="swatches"><span class="lbl">Цвет</span></div>
+      <div class="hint" id="hint"></div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>Последние 18 недель</h2>
+    <p class="sub" id="heatsub">Доля выполненных привычек за каждый день.</p>
+    <div class="heatwrap"><div class="heat" id="heat"></div></div>
+    <div class="legend">Меньше <span class="heat-l" id="legend"></span> Больше</div>
+  </section>
+
+  <section class="panel backup">
+    <h2>Резервная копия</h2>
+    <p class="sub">Отметки хранятся только на этом телефоне. Сохраните копию в файл, чтобы перенести их на другое устройство или не потерять при очистке браузера.</p>
+    <div class="row">
+      <button class="ghost" id="export" type="button">Сохранить копию</button>
+      <label class="ghost filebtn" for="import">Восстановить из файла<input type="file" id="import" accept="application/json,.json"></label>
+    </div>
+    <div class="hint" id="backuphint"></div>
+  </section>
+
+  <section class="panel install" id="install" hidden>
+    <p id="installtxt">Установите приложение на главный экран.</p>
+    <button class="primary" id="installbtn" type="button" hidden>Установить</button>
+  </section>
+
+  <div class="status" id="status">Данные хранятся на этом устройстве.</div>
+</div>
+
+<script>
+(function () {
+  const COLORS = 6;
+  const DOW = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+  const MONTHS_G = ["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
+  const WEEKDAYS = ["воскресенье","понедельник","вторник","среда","четверг","пятница","суббота"];
+  const SAMPLES = [["Выпить 2 л воды", 5], ["Зарядка 15 минут", 1], ["Читать 20 страниц", 4], ["Без телефона за час до сна", 2]];
+
+  const $ = (id) => document.getElementById(id);
+  function el(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+    if (attrs) for (const k in attrs) {
+      if (k === "text") n.textContent = attrs[k];
+      else if (k === "class") n.className = attrs[k];
+      else if (k === "style") n.style.cssText = attrs[k];
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), attrs[k]);
+      else if (attrs[k] === true) n.setAttribute(k, "");
+      else if (attrs[k] !== false && attrs[k] != null) n.setAttribute(k, attrs[k]);
+    }
+    for (const c of kids) if (c != null) n.append(c);
+    return n;
+  }
+  function plural(n, one, few, many) {
+    const m10 = n % 10, m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+    return many;
+  }
+  const pad = (n) => String(n).padStart(2, "0");
+  const keyOf = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+  const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+  const mondayOf = (d) => addDays(startOfDay(d), -((d.getDay() + 6) % 7));
+  function isoWeek(d) {
+    const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const day = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - day);
+    const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+    return Math.ceil(((t - y0) / 86400000 + 1) / 7);
+  }
+
+  const state = { habits: [], weekOffset: 0, open: null, confirm: null, color: 0, mode: "loading" };
+  let store = null;
+
+  // ---- stats ----
+  function streaks(h) {
+    const done = h.done || {};
+    const today = startOfDay(new Date());
+    let d = done[keyOf(today)] ? today : addDays(today, -1), cur = 0;
+    while (done[keyOf(d)]) { cur++; d = addDays(d, -1); }
+    const keys = Object.keys(done).filter((k) => done[k]).sort();
+    let best = 0, run = 0, prev = null;
+    for (const k of keys) {
+      const t = new Date(k + "T00:00:00");
+      run = prev && Math.round((t - prev) / 86400000) === 1 ? run + 1 : 1;
+      best = Math.max(best, run); prev = t;
+    }
+    let last30 = 0;
+    for (let i = 0; i < 30; i++) if (done[keyOf(addDays(today, -i))]) last30++;
+    return { cur, best, last30 };
+  }
+
+  // ---- render ----
+  const CHECK = '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3L13 4.5"/></svg>';
+  function render() {
+    const now = new Date(), today = startOfDay(now), tKey = keyOf(today);
+    $("dateline").textContent = WEEKDAYS[now.getDay()] + ", " + now.getDate() + " " + MONTHS_G[now.getMonth()];
+
+    const hs = state.habits;
+    const doneToday = hs.filter((h) => h.done && h.done[tKey]).length;
+    const frac = hs.length ? doneToday / hs.length : 0;
+    $("ringbar").setAttribute("stroke-dashoffset", String(169.65 * (1 - frac)));
+    $("ringtxt").textContent = hs.length ? Math.round(frac * 100) + "%" : "–";
+    const tt = $("todaytxt"); tt.textContent = "";
+    if (state.mode === "loading") tt.append(el("b", { text: "Загружаю…" }), "отметки за сегодня");
+    else if (!hs.length) tt.append(el("b", { text: "Нет привычек" }), "добавьте первую");
+    else if (doneToday === hs.length) tt.append(el("b", { text: "Всё выполнено" }), "цепочки продолжаются");
+    else tt.append(el("b", { text: doneToday + " из " + hs.length }), "выполнено сегодня");
+
+    const mon = addDays(mondayOf(now), state.weekOffset * 7);
+    const sun = addDays(mon, 6);
+    const lbl = $("weeklabel"); lbl.textContent = "";
+    const range = mon.getMonth() === sun.getMonth()
+      ? mon.getDate() + "–" + sun.getDate() + " " + MONTHS_G[sun.getMonth()]
+      : mon.getDate() + " " + MONTHS_G[mon.getMonth()] + " – " + sun.getDate() + " " + MONTHS_G[sun.getMonth()];
+    lbl.append(state.weekOffset === 0 ? "Эта неделя" : range, el("span", { text: state.weekOffset === 0 ? range : "неделя " + isoWeek(mon) }));
+    $("next").disabled = state.weekOffset >= 0;
+    $("now").disabled = state.weekOffset === 0;
+
+    const grid = $("grid"); grid.textContent = "";
+    $("empty").hidden = !(state.mode !== "loading" && hs.length === 0);
+    if (hs.length) {
+      grid.append(el("div", { class: "corner" }));
+      for (let i = 0; i < 7; i++) {
+        const d = addDays(mon, i);
+        grid.append(el("div", { class: "dayhead" + (keyOf(d) === tKey ? " is-today" : "") }, DOW[i], el("b", { text: String(d.getDate()) })));
+      }
+    }
+    for (const h of hs) {
+      const st = streaks(h);
+      const c = "--c: var(--h" + ((h.color | 0) % COLORS) + ")";
+      grid.append(el("div", { class: "hname", style: c },
+        el("span", { class: "dot" }),
+        el("span", { class: "txt" }, el("span", { class: "n", text: h.name, title: h.name }),
+          el("span", { class: "s", text: st.cur ? "🔥 " + st.cur + " " + plural(st.cur, "день", "дня", "дней") + " подряд" : "цепочка не начата" })),
+        el("button", { class: "more", type: "button", "aria-label": "Действия: " + h.name, "aria-expanded": state.open === h.id ? "true" : "false",
+          onclick: () => { state.open = state.open === h.id ? null : h.id; state.confirm = null; render(); } }, "⋯")));
+      for (let i = 0; i < 7; i++) {
+        const d = addDays(mon, i), k = keyOf(d), on = !!(h.done && h.done[k]);
+        const b = el("button", { class: "cell" + (on ? " on" : "") + (k === tKey ? " today" : ""), type: "button", style: c,
+          "aria-pressed": on ? "true" : "false", "aria-label": h.name + ", " + DOW[i] + " " + d.getDate(),
+          disabled: d > today, onclick: () => toggle(h, k) });
+        b.innerHTML = CHECK;
+        grid.append(b);
+      }
+      if (state.open === h.id) {
+        const a = el("div", { class: "actions" },
+          el("span", { class: "stat", text: "Рекорд: " + st.best + " " + plural(st.best, "день", "дня", "дней") + " · за 30 дней: " + st.last30 + " из 30" }));
+        if (state.confirm === h.id) {
+          a.append(el("span", { text: "Удалить вместе с отметками?" }),
+            el("button", { class: "txtbtn danger", type: "button", onclick: () => remove(h) }, "Удалить"),
+            el("button", { class: "txtbtn", type: "button", onclick: () => { state.confirm = null; render(); } }, "Отмена"));
+        } else {
+          a.append(el("button", { class: "txtbtn danger", type: "button", onclick: () => { state.confirm = h.id; render(); } }, "Удалить привычку"));
+        }
+        grid.append(a);
+      }
+    }
+
+    // heatmap
+    const heat = $("heat"); heat.textContent = "";
+    const start = addDays(mondayOf(now), -17 * 7);
+    let perfect = 0;
+    for (let i = 0; i < 18 * 7; i++) {
+      const d = addDays(start, i), k = keyOf(d);
+      if (d > today) { heat.append(el("i", { class: "fut" })); continue; }
+      const n = hs.filter((h) => h.done && h.done[k]).length;
+      const f = hs.length ? n / hs.length : 0;
+      if (hs.length && n === hs.length) perfect++;
+      const lv = f === 0 ? 0 : f < .34 ? 1 : f < .67 ? 2 : f < 1 ? 3 : 4;
+      heat.append(el("i", { class: lv ? "l" + lv : "", title: d.getDate() + " " + MONTHS_G[d.getMonth()] + ": " + n + " из " + hs.length }));
+    }
+    $("heatsub").textContent = "Доля выполненных привычек за каждый день. Идеальных дней: " + perfect + ".";
+  }
+
+  function buildStatic() {
+    const sw = $("swatches");
+    for (let i = 0; i < COLORS; i++) {
+      sw.append(el("button", { class: "sw", type: "button", style: "--c: var(--h" + i + ")", "aria-label": "Цвет " + (i + 1),
+        "aria-pressed": i === 0 ? "true" : "false",
+        onclick: (e) => { state.color = i; sw.querySelectorAll(".sw").forEach((b, j) => b.setAttribute("aria-pressed", j === i ? "true" : "false")); } }));
+    }
+    const lg = $("legend");
+    [0, 30, 55, 80, 100].forEach((p) => lg.append(el("i", { style: "background: color-mix(in srgb, var(--accent) " + p + "%, var(--line))" })));
+
+    $("prev").onclick = () => { state.weekOffset--; render(); };
+    $("next").onclick = () => { if (state.weekOffset < 0) state.weekOffset++; render(); };
+    $("now").onclick = () => { state.weekOffset = 0; render(); };
+    $("addform").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("hname"), name = inp.value.trim();
+      if (!name) { $("hint").textContent = "Введите название привычки."; inp.focus(); return; }
+      if (!store) { $("hint").textContent = "Хранилище ещё подключается, попробуйте через пару секунд."; return; }
+      create(name, state.color); inp.value = ""; $("hint").textContent = "Добавлено: " + name;
+    });
+    $("samples").onclick = () => { if (!store) return; SAMPLES.forEach(([n, c], i) => create(n, c, i)); };
+  }
+
+  // ---- actions ----
+  const newId = () => "h" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  function create(name, color, i) {
+    store.create({ id: newId(), name: name.slice(0, 60), color, order: Date.now() + (i || 0), done: {} });
+  }
+  function toggle(h, k) {
+    const val = !(h.done && h.done[k]);
+    store.toggle(h, k, val);
+  }
+  function remove(h) { state.open = null; state.confirm = null; store.remove(h); }
+
+  // ---- stores ----
+  function sortHabits(list) { return list.sort((a, b) => (a.order || 0) - (b.order || 0)); }
+
+  function localStore() {
+    const KEY = "habit-chain-v1";
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch (e) { list = []; }
+    if (!Array.isArray(list)) list = [];
+    const save = () => {
+      try { localStorage.setItem(KEY, JSON.stringify(list)); }
+      catch (e) { $("status").textContent = "Не удалось сохранить: в браузере закончилось место или запрещено хранение данных."; }
+    };
+    const sync = () => { state.habits = sortHabits(list.slice()); save(); render(); };
+    sync();
+    return {
+      create(h) { list.push(h); sync(); },
+      toggle(h, k, v) { const x = list.find((y) => y.id === h.id); if (!x) return; x.done = Object.assign({}, x.done, { [k]: v }); sync(); },
+      remove(h) { list = list.filter((y) => y.id !== h.id); sync(); },
+      all() { return list.map((h) => Object.assign({}, h)); },
+      replace(next) { list = next; sync(); },
+    };
+  }
+
+  // ---- backup ----
+  function validHabits(data) {
+    const arr = Array.isArray(data) ? data : data && Array.isArray(data.habits) ? data.habits : null;
+    if (!arr) return null;
+    const out = [];
+    for (const h of arr) {
+      if (!h || typeof h.name !== "string" || !h.name.trim()) continue;
+      const done = {};
+      if (h.done && typeof h.done === "object") for (const k in h.done) if (/^\d{4}-\d{2}-\d{2}$/.test(k) && h.done[k] === true) done[k] = true;
+      out.push({ id: typeof h.id === "string" && h.id ? h.id : newId(), name: h.name.trim().slice(0, 60),
+        color: Math.abs(h.color | 0) % COLORS, order: Number(h.order) || Date.now(), done });
+    }
+    return out;
+  }
+  function wireBackup() {
+    const hint = $("backuphint");
+    $("export").onclick = () => {
+      const data = { app: "habit-chain", version: 1, exported: new Date().toISOString(), habits: store.all() };
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const name = "privychki-" + keyOf(new Date()) + ".json";
+      const file = new File([blob], name, { type: "application/json" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: "Копия привычек" })
+          .then(() => { hint.textContent = "Копия сохранена."; })
+          .catch((e) => { if (e && e.name !== "AbortError") download(blob, name); });
+      } else download(blob, name);
+    };
+    function download(blob, name) {
+      const a = el("a", { href: URL.createObjectURL(blob), download: name });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      hint.textContent = "Файл " + name + " сохранён в загрузки.";
+    }
+    let pending = null;
+    $("import").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0]; e.target.value = "";
+      if (!f) return;
+      f.text().then((t) => {
+        let data; try { data = JSON.parse(t); } catch (err) { hint.textContent = "Это не файл копии: не удалось прочитать JSON."; return; }
+        const hs = validHabits(data);
+        if (!hs || !hs.length) { hint.textContent = "В файле не нашлось привычек."; return; }
+        pending = hs;
+        hint.textContent = "";
+        hint.append("В файле " + hs.length + " " + plural(hs.length, "привычка", "привычки", "привычек") + ". Текущие данные будут заменены. ",
+          el("button", { class: "ghost", type: "button", onclick: () => { store.replace(pending); pending = null; hint.textContent = "Данные восстановлены."; } }, "Заменить"),
+          " ",
+          el("button", { class: "ghost", type: "button", onclick: () => { pending = null; hint.textContent = "Восстановление отменено."; } }, "Отмена"));
+      });
+    });
+  }
+
+  // ---- install & offline ----
+  function wireInstall() {
+    const box = $("install"), btn = $("installbtn"), txt = $("installtxt");
+    const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+    if (standalone) return;
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    let deferred = null;
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault(); deferred = e;
+      txt.textContent = "Установите приложение на главный экран, чтобы открывать его одним касанием.";
+      btn.hidden = false; box.hidden = false;
+    });
+    btn.onclick = async () => {
+      if (!deferred) return;
+      deferred.prompt();
+      try { await deferred.userChoice; } catch (e) {}
+      deferred = null; box.hidden = true;
+    };
+    window.addEventListener("appinstalled", () => { box.hidden = true; });
+    if (ios) {
+      txt.textContent = "Чтобы установить: нажмите «Поделиться» в Safari, затем «На экран Домой».";
+      box.hidden = false;
+    }
+  }
+  if ("serviceWorker" in navigator && location.protocol !== "file:") {
+    window.addEventListener("load", () => { navigator.serviceWorker.register("sw.js").catch(() => {}); });
+  }
+  if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(() => {}); }
+
+  buildStatic();
+  state.mode = "local";
+  store = localStore();
+  wireBackup();
+  wireInstall();
+
+  // refresh "today" when the date rolls over or the app returns to the foreground
+  let lastKey = keyOf(new Date());
+  const tick = () => { const k = keyOf(new Date()); if (k !== lastKey) { lastKey = k; render(); } };
+  setInterval(tick, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+})();
+</script>
+</body>
+</html>
